@@ -1,55 +1,46 @@
-"""Maya timeSlider 旁的 Playblast 按钮。
+"""Maya timeSlider 旁的 Playblast 按钮与右键选项菜单。
 
-左键点击触发 playblast；右键点击弹出输出选项菜单。
+左键点击触发 playblast；右键点击弹出不自动关闭的输出选项菜单。
 """
 
 from __future__ import annotations
 
-from typing import Dict
-
-from maya import cmds
-
-import shiboken2  # ty:ignore[unresolved-import]
-from PySide2 import QtCore, QtGui, QtWidgets  # ty:ignore[unresolved-import]
-
 from pb_src import playblast
+from pb_src import settings as settings_store
 from pb_src.config import (
-    CODEC_ENCODERS,
     CONTAINER_CODECS,
     DEFAULT_CODEC,
-    DEFAULT_CONTAINER,
-    DEFAULT_FRAME_FORMAT,
-    DEFAULT_QUALITY,
-    DEFAULT_RESOLUTION,
-    DEFAULT_SCALE,
-    FRAME_FORMATS,
-    QUALITY_CRF,
-    RESOLUTION_CHOICES,
-    SCALES,
-    _AUTO_PLAY_OPTION,
-    _CODEC_OPTION,
-    _CONTAINER_OPTION,
-    _FRAME_FORMAT_OPTION,
-    _PRESET_OPTION,
-    _QUALITY_OPTION,
-    _RESOLUTION_OPTION,
-    _SCALE_OPTION,
-    _SOUND_OPTION,
+    PlayblastSettings,
 )
-from pb_src.ui import attach_timeSlider, presets
-from pb_src.ui import qrc_res_playblast  # noqa: F401 注册 Qt 资源 :/res_playblast_play.svg
+from pb_src.i18n import (
+    get_language_preference,
+    set_language_preference,
+    tr,
+    tr_preset,
+)
+from pb_src.ui import attach_timeslider, presets
+from pb_src.ui.qt_compat import (
+    QAction,
+    QActionGroup,
+    QtCore,
+    QtGui,
+    QtWidgets,
+    event_global_pos,
+    event_pos,
+    icon_path,
+    isValid,
+)
 
 BUTTON_NAME = "playblastButton"
 MENU_NAME = "playblastOptionsMenu"
-ICON_RESOURCE = ":/res_playblast_play.svg"
-ICON_RESOURCE_HOVER = ":/res_playblast_play_hover.svg"
+ICON_FILE = "res_playblast_play.svg"
+ICON_HOVER_FILE = "res_playblast_play_hover.svg"
 
-_FRAME_FORMAT_LABELS = (("jpg", "JPEG"), ("png", "PNG"))
-_CONTAINER_LABELS = (("mp4", "MP4"), ("mkv", "MKV"), ("mov", "MOV"))
+_CONTAINER_LABELS = (("mp4", "MP4"), ("mkv", "MKV"))
 _CODEC_LABELS = (
-    ("h264", "H.264 / AVC"),
-    ("hevc", "H.265 / HEVC"),
     ("av1", "AV1"),
+    ("hevc", "H.265 / HEVC"),
+    ("h264", "H.264 / AVC"),
 )
 _RESOLUTION_LABELS = (
     ("1280x720", "1280 × 720"),
@@ -60,121 +51,38 @@ _RESOLUTION_LABELS = (
     ("view", "From View"),
     ("render", "From Render Settings"),
 )
-_SCALE_LABELS = (("25", "25%"), ("50", "50%"), ("75", "75%"), ("100", "100%"))
 _QUALITY_LABELS = (("high", "High"), ("medium", "Medium"), ("low", "Low"))
+_SCALE_LABELS = (("25", "25%"), ("50", "50%"), ("75", "75%"), ("100", "100%"))
+_LANGUAGE_LABELS = (("auto", "Auto"), ("en", "English"), ("zh", "中文"))
 
 _BUTTON = None
 _DEBUG_WINDOW = None
-
-# 输出选项集合（optionVar 记忆 / preset 文件共用）
-Settings = Dict[str, object]
-
-
-# ---- optionVar 读写 ----
-
-def _read_choice(option: str, allowed: tuple[str, ...], default: str) -> str:
-    if cmds.optionVar(exists=option):
-        value = str(cmds.optionVar(  # ty:ignore[no-matching-overload]
-            query=option
-        )).lower()
-        if value in allowed:
-            return value
-
-    cmds.optionVar(stringValue=(option, default))
-    return default
-
-
-def _set_choice(option: str, value: str) -> None:
-    cmds.optionVar(stringValue=(option, value))
-
-
-def _read_flag(option: str, default: bool) -> bool:
-    if not cmds.optionVar(exists=option):
-        cmds.optionVar(intValue=(option, int(default)))
-    return bool(cmds.optionVar(  # ty:ignore[no-matching-overload]
-        query=option
-    ))
-
-
-def _read_video_settings() -> tuple[str, str]:
-    container = _read_choice(_CONTAINER_OPTION, tuple(CONTAINER_CODECS), DEFAULT_CONTAINER)
-    codec = _read_choice(_CODEC_OPTION, tuple(CODEC_ENCODERS), DEFAULT_CODEC)
-    if codec not in CONTAINER_CODECS[container]:
-        codec = DEFAULT_CODEC
-        _set_choice(_CODEC_OPTION, codec)
-    return (container, codec)
-
-
-def _default_settings() -> Settings:
-    return {
-        "frame_format": DEFAULT_FRAME_FORMAT,
-        "container": DEFAULT_CONTAINER,
-        "codec": DEFAULT_CODEC,
-        "resolution": DEFAULT_RESOLUTION,
-        "scale": DEFAULT_SCALE,
-        "quality": DEFAULT_QUALITY,
-        "auto_play": True,
-        "sound": True,
-    }
-
-
-def _read_settings() -> Settings:
-    frame_format = _read_choice(_FRAME_FORMAT_OPTION, FRAME_FORMATS, DEFAULT_FRAME_FORMAT)
-    container, codec = _read_video_settings()
-    resolution = _read_choice(_RESOLUTION_OPTION, RESOLUTION_CHOICES, DEFAULT_RESOLUTION)
-    scale = int(_read_choice(_SCALE_OPTION, tuple(str(value) for value in SCALES), str(DEFAULT_SCALE)))
-    quality = _read_choice(_QUALITY_OPTION, tuple(QUALITY_CRF), DEFAULT_QUALITY)
-    return {
-        "frame_format": frame_format,
-        "container": container,
-        "codec": codec,
-        "resolution": resolution,
-        "scale": scale,
-        "quality": quality,
-        "auto_play": _read_flag(_AUTO_PLAY_OPTION, True),
-        "sound": _read_flag(_SOUND_OPTION, True),
-    }
-
-
-def _write_settings(settings: Settings) -> None:
-    _set_choice(_FRAME_FORMAT_OPTION, str(settings["frame_format"]))
-    _set_choice(_CONTAINER_OPTION, str(settings["container"]))
-    _set_choice(_CODEC_OPTION, str(settings["codec"]))
-    _set_choice(_RESOLUTION_OPTION, str(settings["resolution"]))
-    _set_choice(_SCALE_OPTION, str(settings["scale"]))
-    _set_choice(_QUALITY_OPTION, str(settings["quality"]))
-    cmds.optionVar(intValue=(_AUTO_PLAY_OPTION, int(bool(settings["auto_play"]))))
-    cmds.optionVar(intValue=(_SOUND_OPTION, int(bool(settings["sound"]))))
+_RUNNING = False
 
 
 def _run_playblast() -> None:
-    settings = _read_settings()
-    playblast.playblast(
-        frame_format=str(settings["frame_format"]),
-        container=str(settings["container"]),
-        codec=str(settings["codec"]),
-        resolution=str(settings["resolution"]),
-        scale=int(str(settings["scale"])),
-        quality=str(settings["quality"]),
-        auto_play=bool(settings["auto_play"]),
-        sound=bool(settings["sound"]),
-    )
+    global _RUNNING
+    if _RUNNING:
+        return
+    _RUNNING = True
+    try:
+        playblast.playblast(settings_store.read_settings())
+    finally:
+        _RUNNING = False
 
-
-# ---- 右键菜单构建 ----
 
 def _add_choice_actions(
     menu: QtWidgets.QMenu,
     labels: tuple[tuple[str, str], ...],
     selected: str,
-    group: QtWidgets.QActionGroup | None = None,
-) -> dict[str, QtWidgets.QAction]:
+    group: QActionGroup | None = None,
+) -> dict[str, QAction]:
     if group is None:
-        group = QtWidgets.QActionGroup(menu)
+        group = QActionGroup(menu)
         group.setExclusive(True)
-    actions = {}
+    actions: dict[str, QAction] = {}
     for value, label in labels:
-        action = menu.addAction(label)
+        action = menu.addAction(tr(label))
         action.setCheckable(True)
         action.setData(value)
         action.setChecked(value == selected)
@@ -184,171 +92,197 @@ def _add_choice_actions(
 
 
 class _StayOpenMenu(QtWidgets.QMenu):
-    """点击菜单内选项不关闭菜单，可连续修改参数。
-
-    - 点击普通选项：触发该选项（执行修改）但保持菜单打开；
-    - 点击 _close_action（Playblast 项）或菜单外：正常关闭；
-    - 点击子菜单项（Preset）：展开并保持打开。
-    """
+    """点击菜单内参数项时保持菜单打开，仅在点击 Playblast 或菜单外时关闭。"""
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        self._close_action: QtWidgets.QAction | None = None
+        self.close_action: QAction | None = None
+        self.owner: object | None = None
 
     def mouseReleaseEvent(self, event) -> None:
-        action = self.actionAt(event.pos())
+        action = self.actionAt(event_pos(event))
         if action is None:
             event.accept()
             return
-        if action.menu() is not None:
-            # 子菜单：交给默认处理展开
+        if action.menu() is not None or action is self.close_action:
             super().mouseReleaseEvent(event)
             return
-        if action is not self._close_action:
-            action.trigger()
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
+        action.trigger()
+        event.accept()
 
 
 class _OptionsMenuBuilder:
-    """构建右键选项菜单；管理各选项状态与 preset 联动。"""
+    """构建右键选项菜单并维护与 PlayblastSettings / 预设之间的同步。"""
 
     def __init__(self, button: QtWidgets.QWidget) -> None:
         self._button = button
         self._menu = _StayOpenMenu(button)
         self._menu.setObjectName(MENU_NAME)
-        self._flag_actions: dict[str, QtWidgets.QAction] = {}
-        self._choice_actions: dict[str, dict[str, QtWidgets.QAction]] = {}
-        self._preset_actions: dict[str, QtWidgets.QAction] = {}
+        self._menu.owner = self
+        self._settings = settings_store.read_settings()
+
+        self._flag_actions: dict[str, QAction] = {}
+        self._choice_actions: dict[str, dict[str, QAction]] = {}
+        self._preset_actions: dict[str, QAction] = {}
         self._preset_menu: QtWidgets.QMenu | None = None
-        self._preset_group: QtWidgets.QActionGroup | None = None
-        self._delete_preset_action: QtWidgets.QAction | None = None
-        self._applying_preset = False
-        self._loaded_presets: dict[str, dict[str, object]] = {}
+        self._preset_group: QActionGroup | None = None
+        self._delete_preset_action: QAction | None = None
+        self._loaded_presets: dict[str, PlayblastSettings] = {}
+        self._syncing_ui = False
 
     def build(self) -> QtWidgets.QMenu:
-        self._build_flags()
-        self._build_container_section()
-        self._build_choice_section(
-            "Frame Format", _FRAME_FORMAT_OPTION, _FRAME_FORMAT_LABELS,
-            FRAME_FORMATS, DEFAULT_FRAME_FORMAT, "frame",
-        )
-        self._build_choice_section(
-            "Resolution", _RESOLUTION_OPTION, _RESOLUTION_LABELS,
-            RESOLUTION_CHOICES, DEFAULT_RESOLUTION, "resolution", separate_after=5,
-        )
-        self._build_choice_section(
-            "Quality", _QUALITY_OPTION, _QUALITY_LABELS,
-            tuple(QUALITY_CRF), DEFAULT_QUALITY, "quality",
-        )
-        self._build_choice_section(
-            "Scale", _SCALE_OPTION, _SCALE_LABELS,
-            tuple(str(value) for value in SCALES), str(DEFAULT_SCALE), "scale",
-        )
-        self._build_presets()
-        self._build_playblast_action()
+        self._populate()
         return self._menu
 
-    def _build_flags(self) -> None:
-        for label, option, key in (
-            ("Auto Play", _AUTO_PLAY_OPTION, "auto_play"),
-            ("Sound", _SOUND_OPTION, "sound"),
-        ):
-            action = self._menu.addAction(label)
-            action.setCheckable(True)
-            action.setChecked(_read_flag(option, True))
-            action.toggled.connect(
-                lambda checked, opt=option: self._on_flag(opt, checked)
-            )
-            self._flag_actions[key] = action
+    def _populate(self) -> None:
+        self._settings = settings_store.read_settings()
+        self._flag_actions.clear()
+        self._choice_actions.clear()
+        self._preset_actions.clear()
+        self._preset_menu = None
+        self._preset_group = None
+        self._delete_preset_action = None
+        self._menu.close_action = None
 
-    def _build_container_section(self) -> None:
-        self._menu.addSection("Container")
-        container, codec = _read_video_settings()
-        container_actions = _add_choice_actions(self._menu, _CONTAINER_LABELS, container)
+        self._build_flags()
+        self._build_video_sections()
+        self._build_choice_section(
+            "Resolution", "resolution", _RESOLUTION_LABELS, self._settings.resolution, separate_after=5
+        )
+        self._build_choice_section(
+            "Quality", "quality", _QUALITY_LABELS, self._settings.quality
+        )
+        self._build_choice_section(
+            "Scale", "scale", _SCALE_LABELS, str(self._settings.scale)
+        )
+        self._build_presets()
+        self._build_language_menu()
+        self._build_playblast_action()
+
+    def _rebuild(self) -> None:
+        self._menu.clear()
+        self._populate()
+        self._button.setToolTip(tr("Playblast\nRight-click for output options"))
+        self._menu.adjustSize()
+
+    def _build_flags(self) -> None:
+        for label, field_name in (("Auto Play", "auto_play"), ("Sound", "sound")):
+            action = self._menu.addAction(tr(label))
+            action.setCheckable(True)
+            action.setChecked(bool(getattr(self._settings, field_name)))
+            action.toggled.connect(
+                lambda checked, key=field_name: self._on_flag_toggled(key, checked)
+            )
+            self._flag_actions[field_name] = action
+
+    def _build_video_sections(self) -> None:
+        self._menu.addSection(tr("Container"))
+        container_actions = _add_choice_actions(
+            self._menu, _CONTAINER_LABELS, self._settings.container
+        )
         self._choice_actions["container"] = container_actions
 
-        self._menu.addSection("Video Codec")
-        codec_actions = _add_choice_actions(self._menu, _CODEC_LABELS, codec)
+        self._menu.addSection(tr("Video Codec"))
+        codec_actions = _add_choice_actions(self._menu, _CODEC_LABELS, self._settings.codec)
         self._choice_actions["codec"] = codec_actions
+
         for value, action in codec_actions.items():
             action.triggered.connect(
-                lambda _checked=False, choice=value: self._set_choice(_CODEC_OPTION, choice)
+                lambda _checked=False, choice=value: self._update_setting("codec", choice)
             )
         for value, action in container_actions.items():
             action.triggered.connect(
-                lambda _checked=False, choice=value: self._on_container_selected(choice, True)
+                lambda _checked=False, choice=value: self._on_container_selected(choice)
             )
-        self._on_container_selected(container)
+        self._refresh_codec_enabled_state(self._settings.container)
 
     def _build_choice_section(
         self,
         title: str,
-        option: str,
+        field_name: str,
         labels: tuple[tuple[str, str], ...],
-        allowed: tuple[str, ...],
-        default: str,
-        key: str,
+        current: str,
         separate_after: int | None = None,
     ) -> None:
-        self._menu.addSection(title)
-        current = _read_choice(option, allowed, default)
+        self._menu.addSection(tr(title))
         if separate_after is None:
             actions = _add_choice_actions(self._menu, labels, current)
         else:
-            group = QtWidgets.QActionGroup(self._menu)
+            group = QActionGroup(self._menu)
             group.setExclusive(True)
             actions = _add_choice_actions(self._menu, labels[:separate_after], current, group)
             self._menu.addSeparator()
-            actions.update(_add_choice_actions(self._menu, labels[separate_after:], current, group))
-        self._choice_actions[key] = actions
+            actions.update(
+                _add_choice_actions(self._menu, labels[separate_after:], current, group)
+            )
+        self._choice_actions[field_name] = actions
         for value, action in actions.items():
+            parsed_value: object = int(value) if field_name == "scale" else value
             action.triggered.connect(
-                lambda _checked=False, choice=value: self._set_choice(option, choice)
+                lambda _checked=False, key=field_name, choice=parsed_value: self._update_setting(
+                    key, choice
+                )
             )
 
     def _build_presets(self) -> None:
-        self._loaded_presets = presets.load_presets(_default_settings())
-        self._menu.addSection("Preset")
+        self._loaded_presets = presets.load_presets(PlayblastSettings())
+        self._menu.addSection(tr("Preset"))
         self._preset_menu = _StayOpenMenu(self._menu)
-        self._preset_menu.setTitle("Preset")
+        self._preset_menu.setTitle(tr("Preset"))
         self._menu.addMenu(self._preset_menu)
-        self._preset_group = QtWidgets.QActionGroup(self._preset_menu)
+        self._preset_group = QActionGroup(self._preset_menu)
         self._preset_group.setExclusive(True)
 
         self._add_preset_action(presets.DEFAULT_PRESET_NAME)
         for name in sorted(
-            (name for name in self._loaded_presets if name != presets.DEFAULT_PRESET_NAME),
+            (n for n in self._loaded_presets if n != presets.DEFAULT_PRESET_NAME),
             key=str.casefold,
         ):
             self._add_preset_action(name)
 
         self._menu.addSeparator()
-        save_preset_action = self._menu.addAction("Save Preset")
-        save_preset_action.triggered.connect(self._save_preset)
-        self._delete_preset_action = self._menu.addAction("Delete Current Preset")
+        save_action = self._menu.addAction(tr("Save Preset"))
+        save_action.triggered.connect(self._save_preset)
+        self._delete_preset_action = self._menu.addAction(tr("Delete Current Preset"))
         self._delete_preset_action.triggered.connect(self._delete_preset)
 
-        current_preset = presets.DEFAULT_PRESET_NAME
-        if cmds.optionVar(exists=_PRESET_OPTION):
-            stored_preset = str(cmds.optionVar(  # ty:ignore[no-matching-overload]
-                query=_PRESET_OPTION
-            ))
-            if stored_preset in self._loaded_presets:
-                current_preset = stored_preset
-        self._apply_preset(current_preset)
+        # 仅当保存的预设与当前 optionVar 设置一致时高亮预设，绝不覆盖用户自定义设置。
+        stored_preset = settings_store.read_preset_name()
+        if (
+            stored_preset in self._loaded_presets
+            and self._loaded_presets[stored_preset] == self._settings
+        ):
+            self._preset_actions[stored_preset].setChecked(True)
+            self._delete_preset_action.setEnabled(stored_preset != presets.DEFAULT_PRESET_NAME)
+        else:
+            self._delete_preset_action.setEnabled(False)
+
+    def _build_language_menu(self) -> None:
+        self._menu.addSeparator()
+        language_menu = _StayOpenMenu(self._menu)
+        language_menu.setTitle(tr("Language"))
+        self._menu.addMenu(language_menu)
+        actions = _add_choice_actions(language_menu, _LANGUAGE_LABELS, get_language_preference())
+        for value, action in actions.items():
+            action.triggered.connect(
+                lambda _checked=False, choice=value: self._on_language_selected(choice)
+            )
+
+    def _on_language_selected(self, mode: str) -> None:
+        if mode == get_language_preference():
+            return
+        set_language_preference(mode)
+        QtCore.QTimer.singleShot(0, self._rebuild)
 
     def _build_playblast_action(self) -> None:
-        self._menu.addSection("Playblast")
-        playblast_action = self._menu.addAction(QtGui.QIcon(ICON_RESOURCE), "Playblast")
+        self._menu.addSection(tr("Playblast"))
+        playblast_action = self._menu.addAction(QtGui.QIcon(icon_path(ICON_FILE)), tr("Playblast"))
         playblast_action.triggered.connect(_run_playblast)
-        # 唯一点击后关闭菜单的选项
-        self._menu._close_action = playblast_action
+        self._menu.close_action = playblast_action
 
-    def _add_preset_action(self, name: str) -> QtWidgets.QAction:
+    def _add_preset_action(self, name: str) -> QAction:
         assert self._preset_menu is not None and self._preset_group is not None
-        action = self._preset_menu.addAction(name)
+        action = self._preset_menu.addAction(tr_preset(name))
         action.setCheckable(True)
         self._preset_group.addAction(action)
         action.triggered.connect(
@@ -357,10 +291,13 @@ class _OptionsMenuBuilder:
         self._preset_actions[name] = action
         return action
 
+    def _refresh_codec_enabled_state(self, container: str) -> None:
+        allowed = CONTAINER_CODECS[container]
+        for value, action in self._choice_actions["codec"].items():
+            action.setEnabled(value in allowed)
+
     def _mark_custom_settings(self) -> None:
-        if self._applying_preset:
-            return
-        _set_choice(_PRESET_OPTION, "")
+        settings_store.write_preset_name("")
         if self._preset_group is not None:
             self._preset_group.setExclusive(False)
             for action in self._preset_actions.values():
@@ -369,52 +306,53 @@ class _OptionsMenuBuilder:
         if self._delete_preset_action is not None:
             self._delete_preset_action.setEnabled(False)
 
-    def _set_choice(self, option: str, choice: str) -> None:
-        _set_choice(option, choice)
+    def _update_setting(self, field_name: str, value: object) -> None:
+        if self._syncing_ui:
+            return
+        self._settings = self._settings.with_updates(**{field_name: value})
+        settings_store.write_settings(self._settings)
         self._mark_custom_settings()
 
-    def _on_flag(self, option: str, checked: bool) -> None:
-        cmds.optionVar(intValue=(option, int(checked)))
-        self._mark_custom_settings()
+    def _on_flag_toggled(self, field_name: str, checked: bool) -> None:
+        self._update_setting(field_name, checked)
 
-    def _on_container_selected(self, choice: str, manual: bool = False) -> None:
-        _set_choice(_CONTAINER_OPTION, choice)
-        allowed = CONTAINER_CODECS[choice]
-        for value, action in self._choice_actions["codec"].items():
-            action.setEnabled(value in allowed)
-        current = _read_choice(_CODEC_OPTION, tuple(CODEC_ENCODERS), DEFAULT_CODEC)
-        if current not in allowed:
-            current = DEFAULT_CODEC
-            _set_choice(_CODEC_OPTION, current)
-            self._choice_actions["codec"][current].setChecked(True)
-        if manual:
-            self._mark_custom_settings()
+    def _on_container_selected(self, container: str) -> None:
+        if self._syncing_ui:
+            return
+        allowed = CONTAINER_CODECS[container]
+        codec = self._settings.codec if self._settings.codec in allowed else DEFAULT_CODEC
+        self._settings = self._settings.with_updates(container=container, codec=codec)
+        settings_store.write_settings(self._settings)
+        self._refresh_codec_enabled_state(container)
+        self._choice_actions["codec"][codec].setChecked(True)
+        self._mark_custom_settings()
 
     def _apply_preset(self, name: str) -> None:
-        self._applying_preset = True
+        preset = self._loaded_presets[name]
+        self._settings = preset
+        settings_store.write_settings(preset)
+
+        self._syncing_ui = True
         try:
-            settings = self._loaded_presets[name]
-            _write_settings(settings)
-            self._flag_actions["auto_play"].setChecked(bool(settings["auto_play"]))
-            self._flag_actions["sound"].setChecked(bool(settings["sound"]))
-            self._choice_actions["frame"][str(settings["frame_format"])].setChecked(True)
-            container_value = str(settings["container"])
-            self._choice_actions["container"][container_value].setChecked(True)
-            self._on_container_selected(container_value)
-            self._choice_actions["codec"][str(settings["codec"])].setChecked(True)
-            self._choice_actions["resolution"][str(settings["resolution"])].setChecked(True)
-            self._choice_actions["quality"][str(settings["quality"])].setChecked(True)
-            self._choice_actions["scale"][str(settings["scale"])].setChecked(True)
+            self._flag_actions["auto_play"].setChecked(preset.auto_play)
+            self._flag_actions["sound"].setChecked(preset.sound)
+            self._choice_actions["container"][preset.container].setChecked(True)
+            self._refresh_codec_enabled_state(preset.container)
+            self._choice_actions["codec"][preset.codec].setChecked(True)
+            self._choice_actions["resolution"][preset.resolution].setChecked(True)
+            self._choice_actions["quality"][preset.quality].setChecked(True)
+            self._choice_actions["scale"][str(preset.scale)].setChecked(True)
         finally:
-            self._applying_preset = False
-        _set_choice(_PRESET_OPTION, name)
+            self._syncing_ui = False
+
+        settings_store.write_preset_name(name)
         self._preset_actions[name].setChecked(True)
         if self._delete_preset_action is not None:
             self._delete_preset_action.setEnabled(name != presets.DEFAULT_PRESET_NAME)
 
     def _save_preset(self) -> None:
         name, accepted = QtWidgets.QInputDialog.getText(
-            self._button, "Save Preset", "Preset name:"
+            self._button, tr("Save Preset"), tr("Preset name:")
         )
         name = name.strip()
         if not accepted or not name:
@@ -422,57 +360,58 @@ class _OptionsMenuBuilder:
         if not presets.is_valid_name(name):
             QtWidgets.QMessageBox.warning(
                 self._button,
-                "Invalid Preset Name",
-                "Use a name other than Default and avoid Windows filename characters.",
+                tr("Invalid Preset Name"),
+                tr("Use a name other than Default and avoid Windows filename characters."),
             )
             return
 
         path = presets.PRESET_DIR / f"{name}.json"
         if path.exists():
+            buttons = QtWidgets.QMessageBox.StandardButton
             answer = QtWidgets.QMessageBox.question(
                 self._button,
-                "Replace Preset",
-                f'Replace preset "{name}"?',
-                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
-                QtWidgets.QMessageBox.No,
+                tr("Replace Preset"),
+                tr('Replace preset "{name}"?', name=name),
+                buttons.Yes | buttons.No,
+                buttons.No,
             )
-            if answer != QtWidgets.QMessageBox.Yes:
+            if answer != buttons.Yes:
                 return
 
-        settings = _read_settings()
         try:
-            presets.save_preset(name, settings)
+            presets.save_preset(name, self._settings)
         except OSError as err:
-            QtWidgets.QMessageBox.critical(self._button, "Save Preset Failed", str(err))
+            QtWidgets.QMessageBox.critical(self._button, tr("Save Preset Failed"), str(err))
             return
-        self._loaded_presets[name] = settings
+
+        self._loaded_presets[name] = self._settings
         if name not in self._preset_actions:
             self._add_preset_action(name)
-        _set_choice(_PRESET_OPTION, name)
+        settings_store.write_preset_name(name)
         self._preset_actions[name].setChecked(True)
         if self._delete_preset_action is not None:
             self._delete_preset_action.setEnabled(True)
 
     def _delete_preset(self) -> None:
-        name = str(cmds.optionVar(  # ty:ignore[no-matching-overload]
-            query=_PRESET_OPTION
-        ))
+        name = settings_store.read_preset_name()
         if name not in self._preset_actions or name == presets.DEFAULT_PRESET_NAME:
             return
+        buttons = QtWidgets.QMessageBox.StandardButton
         answer = QtWidgets.QMessageBox.question(
             self._button,
-            "Delete Preset",
-            f'Delete preset "{name}"?',
-            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
-            QtWidgets.QMessageBox.No,
+            tr("Delete Preset"),
+            tr('Delete preset "{name}"?', name=name),
+            buttons.Yes | buttons.No,
+            buttons.No,
         )
-        if answer != QtWidgets.QMessageBox.Yes:
+        if answer != buttons.Yes:
             return
         try:
             presets.delete_preset(name)
         except OSError as err:
-            QtWidgets.QMessageBox.critical(self._button, "Delete Preset Failed", str(err))
+            QtWidgets.QMessageBox.critical(self._button, tr("Delete Preset Failed"), str(err))
             return
+
         action = self._preset_actions.pop(name)
         if self._preset_group is not None:
             self._preset_group.removeAction(action)
@@ -481,28 +420,22 @@ class _OptionsMenuBuilder:
         self._apply_preset(presets.DEFAULT_PRESET_NAME)
 
 
-def _create_options_menu(button: QtWidgets.QWidget) -> QtWidgets.QMenu:
-    """构建按钮的右键选项菜单。"""
-    return _OptionsMenuBuilder(button).build()
-
-
-# ---- 按钮外观与交互 ----
-
-class _OptionsMenuEventFilter(QtCore.QObject):
-    """消费按钮右键事件，阻止 Maya timeSlider 菜单接管；左键触发 playblast。"""
+class _ButtonEventFilter(QtCore.QObject):
+    """处理按钮悬停换图标、左键拍屏与右键弹出选项菜单。"""
 
     def __init__(
         self,
         menu: QtWidgets.QMenu,
-        parent: QtWidgets.QWidget,
+        button: QtWidgets.QToolButton,
         normal_icon: QtGui.QIcon,
         hover_icon: QtGui.QIcon,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(button)
         self._menu = menu
-        self._button = parent
+        self._button = button
         self._normal_icon = normal_icon
         self._hover_icon = hover_icon
+        self._left_pressed = False
 
     def eventFilter(self, watched, event) -> bool:
         event_type = event.type()
@@ -514,59 +447,55 @@ class _OptionsMenuEventFilter(QtCore.QObject):
             if event.button() == QtCore.Qt.RightButton:
                 event.accept()
                 return True
+            if event.button() == QtCore.Qt.LeftButton:
+                self._left_pressed = True
         elif event_type == QtCore.QEvent.MouseButtonRelease:
             if event.button() == QtCore.Qt.RightButton:
-                self._menu.popup(event.globalPos())
+                self._menu.popup(event_global_pos(event))
                 event.accept()
                 return True
             if event.button() == QtCore.Qt.LeftButton:
-                _run_playblast()
+                was_pressed = self._left_pressed
+                self._left_pressed = False
+                if was_pressed and self._button.rect().contains(event_pos(event)):
+                    _run_playblast()
                 event.accept()
                 return True
         elif event_type == QtCore.QEvent.ContextMenu:
             if not self._menu.isVisible():
-                self._menu.popup(event.globalPos())
+                self._menu.popup(event_global_pos(event))
             event.accept()
             return True
         return super().eventFilter(watched, event)
 
 
 def _build_button(parent: QtWidgets.QWidget | None = None) -> QtWidgets.QToolButton:
-    """在 parent 下创建 Playblast 按钮，接好左键播放 / 右键菜单逻辑。"""
     button = QtWidgets.QToolButton(parent)
     button.setObjectName(BUTTON_NAME)
-    # 与 Maya 原生图标按钮一致（40x40）
     button.setFixedSize(40, 40)
     button.setFocusPolicy(QtCore.Qt.NoFocus)
 
-    # 美术资源：SVG 矢量图标，QIcon 按尺寸无损渲染（UI 缩放自适应）
-    icon_size = 40
-    normal_icon = QtGui.QIcon(ICON_RESOURCE)
-    hover_icon = QtGui.QIcon(ICON_RESOURCE_HOVER)
+    normal_icon = QtGui.QIcon(icon_path(ICON_FILE))
+    hover_icon = QtGui.QIcon(icon_path(ICON_HOVER_FILE))
     button.setIcon(normal_icon)
-    button.setIconSize(QtCore.QSize(icon_size, icon_size))
-    button.setToolTip("Playblast\nRight-click for output options")
+    button.setIconSize(QtCore.QSize(40, 40))
+    button.setToolTip(tr("Playblast\nRight-click for output options"))
     button.setContextMenuPolicy(QtCore.Qt.NoContextMenu)
-    # 悬停时仅高亮 icon，不显示背景框
     button.setStyleSheet(
         f"QToolButton#{BUTTON_NAME} {{ background: transparent; border: none; }}"
         f"QToolButton#{BUTTON_NAME}:hover {{ background: transparent; }}"
     )
 
-    menu = _create_options_menu(button)
-    menu_filter = _OptionsMenuEventFilter(menu, button, normal_icon, hover_icon)
-    button.installEventFilter(menu_filter)
+    menu = _OptionsMenuBuilder(button).build()
+    button.installEventFilter(_ButtonEventFilter(menu, button, normal_icon, hover_icon))
     return button
 
 
 def show_debug_window() -> QtWidgets.QDialog:
-    """调试用：在独立窗口中显示 Playblast 按钮（不挂到 Maya 原生控件）。
-
-    左键触发 playblast；右键弹出输出选项菜单。重复调用会复用窗口。
-    """
+    """调试用：在独立窗口中显示 Playblast 按钮（不挂到 Maya 原生控件）。"""
     global _DEBUG_WINDOW
 
-    if _DEBUG_WINDOW is not None and shiboken2.isValid(_DEBUG_WINDOW):
+    if _DEBUG_WINDOW is not None and isValid(_DEBUG_WINDOW):
         _DEBUG_WINDOW.show()
         _DEBUG_WINDOW.raise_()
         _DEBUG_WINDOW.activateWindow()
@@ -574,7 +503,7 @@ def show_debug_window() -> QtWidgets.QDialog:
 
     _DEBUG_WINDOW = QtWidgets.QDialog()
     _DEBUG_WINDOW.setObjectName("playblastDebugWindow")
-    _DEBUG_WINDOW.setWindowTitle("Playblast Button Debug")
+    _DEBUG_WINDOW.setWindowTitle(tr("Playblast Button Debug"))
     layout = QtWidgets.QVBoxLayout(_DEBUG_WINDOW)
     layout.addWidget(_build_button(_DEBUG_WINDOW))
     _DEBUG_WINDOW.show()
@@ -582,13 +511,10 @@ def show_debug_window() -> QtWidgets.QDialog:
 
 
 def create_button() -> QtWidgets.QToolButton:
-    """创建 Playblast 按钮（左键播放，右键选项），不附加到 Maya。
-
-    返回的按钮没有父控件，需要自己调用 show() 或挂到某个布局/窗口。
-    """
+    """创建或复用 Playblast 按钮（左键拍屏，右键选项）。"""
     global _BUTTON
 
-    if _BUTTON is not None and shiboken2.isValid(_BUTTON):
+    if _BUTTON is not None and isValid(_BUTTON):
         return _BUTTON
 
     _BUTTON = _build_button(None)
@@ -596,5 +522,5 @@ def create_button() -> QtWidgets.QToolButton:
 
 
 def attach_button_in_maya() -> None:
-    btn = create_button()
-    attach_timeSlider.attach(btn)
+    button = create_button()
+    attach_timeslider.attach(button)

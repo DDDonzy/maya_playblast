@@ -1,0 +1,6 @@
+FFmpeg 7.1 (Windows x86_64 static essentials build by gyan.dev)
+License: GNU General Public License v3 (GPL-3.0)
+Upstream FFmpeg source: https://www.ffmpeg.org/download.html
+Build provider: https://www.gyan.dev/ffmpeg/builds/
+
+This binary is invoked strictly as an external standalone process via subprocess.

@@ -1,158 +1,174 @@
 """Playblast 最终执行入口。
 
-场景收集与序列渲染在 scene_sequence，FFmpeg 合成在 video，本文件只负责
-参数校验、输出路径选择与整体流程编排。
+串联场景采集（viewport_capture）、路径选择、进度条/ESC 中断与
+FFmpeg 内存管道编码（video），全程不产生临时图像序列。
 """
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
+from time import perf_counter
 
 import maya.utils
+from maya import cmds, mel
 
-from maya import cmds
-
-from pb_src import scene_sequence, video
-from pb_src.scene_sequence import SceneSequenceData
-from pb_src.config import (
-    DEFAULT_CODEC,
-    DEFAULT_CONTAINER,
-    DEFAULT_FRAME_FORMAT,
-    DEFAULT_QUALITY,
-    DEFAULT_RESOLUTION,
-    DEFAULT_SCALE,
-    RESOLUTION_CHOICES,
-    RESOLUTION_PRESETS,
-    _LAST_OUTPUT_PATH_OPTION,
-    ensure_frame_format,
-    ensure_quality,
-    ensure_scale,
-    ensure_video_format,
-)
+from pb_src import settings as settings_store
+from pb_src.config import PlayblastSettings
+from pb_src.i18n import tr
+from pb_src.video import FFmpegPipeEncoder
+from pb_src.viewport_capture import SceneCaptureData, ViewportCapturer
 
 
-def select_output_path(container: str) -> Path:
-    """弹窗选择视频输出路径，并记忆上次目录供下次使用。"""
-    starting_directory = ""
-    if cmds.optionVar(exists=_LAST_OUTPUT_PATH_OPTION):
-        previous_path = Path(
-            str(
-                cmds.optionVar(  # ty:ignore[no-matching-overload]
-                    query=_LAST_OUTPUT_PATH_OPTION
-                )
-            )
-        )
-        starting_directory = previous_path.parent.as_posix()
-
+def select_output_path(container: str) -> Path | None:
+    """弹窗选择视频输出路径并记忆上次目录；用户取消返回 None。"""
+    starting_directory = settings_store.read_last_output_directory()
     dialog_path = cmds.fileDialog2(
-        fileFilter=f"{container.upper()} Video (*.{container})",
+        fileFilter=tr("{container} Video (*.{ext})", container=container.upper(), ext=container),
         dialogStyle=2,
-        caption="Select Video Save Location",
+        caption=tr("Select Video Save Location"),
         startingDirectory=starting_directory,
         fileMode=0,
     )
     if not dialog_path:
-        raise RuntimeError("Please select output path.")
+        return None
 
     output_path = Path(dialog_path[0])
     suffix = f".{container}"
     if output_path.suffix.lower() != suffix:
         output_path = output_path.with_suffix(suffix)
 
-    cmds.optionVar(stringValue=(_LAST_OUTPUT_PATH_OPTION, output_path.as_posix()))
-    cmds.savePrefs(general=True)
+    settings_store.write_last_output_path(output_path)
     return output_path
 
 
-def _notify_output_path(output_path: str) -> None:
-    cmds.inViewMessage(amg=output_path, pos="botCenter", fade=True)
-    print(output_path)
+def _get_main_progress_bar() -> str:
+    try:
+        bar = mel.eval("$pbTmpProgressBar = $gMainProgressBar;")
+    except RuntimeError:
+        return ""
+    return str(bar) if bar else ""
+
+
+def _notify_output(output_path: str, encoder: str, elapsed: float) -> None:
+    message = f"{output_path} ({encoder}, {elapsed:.2f}s)"
+    cmds.inViewMessage(amg=message, pos="botCenter", fade=True)
+    print(f"[Playblast] {message}")
 
 
 def playblast(
-    frame_format: str = DEFAULT_FRAME_FORMAT,
-    container: str = DEFAULT_CONTAINER,
-    codec: str = DEFAULT_CODEC,
-    resolution: str = DEFAULT_RESOLUTION,
-    scale: int = DEFAULT_SCALE,
-    quality: str = DEFAULT_QUALITY,
-    auto_play: bool = True,
-    clean_cache: bool = True,
-    sound: bool = True,
-) -> Path:
-    """输出激活 viewport 为视频。
+    settings: PlayblastSettings | None = None,
+    *,
+    output_path: Path | None = None,
+    hardware: bool = True,
+) -> Path | None:
+    """将当前激活 3D 视口流式编码为视频。
 
     Args:
-        clean_cache: True 时转换完成后清理临时图像序列目录；
-            False 时保留中间图片（便于排查 FFmpeg / 序列问题）。
-        sound: True 时从场景时间滑块读取音频并混入视频；
-            场景无音频时警告并继续输出无声视频。
+        settings: 输出配置；为 None 时从 Maya optionVar 读取当前设置。
+        output_path: 指定输出文件路径时跳过保存弹窗（便于脚本与测试调用）。
+        hardware: True 时自动优先使用 GPU 硬件编码，不可用时回退 CPU 软编。
+
+    Returns:
+        成功时返回输出视频路径；用户取消对话框或按 ESC 中断时返回 None。
     """
-    frame_format = frame_format.lower()
-    container = container.lower()
-    codec = codec.lower()
-    resolution = resolution.lower()
-    quality = quality.lower()
+    active_settings = settings_store.read_settings() if settings is None else settings
 
-    ensure_frame_format(frame_format)
-    ensure_video_format(container, codec)
-    ensure_scale(scale)
-    ensure_quality(quality)
+    # 在弹窗前记录视口与场景状态，避免对话框夺走视口焦点。
+    data = SceneCaptureData.instance_from_scene()
+    width, height = data.resolve_output_size(active_settings.resolution, active_settings.scale)
+    frames = data.frame_numbers()
 
-    # 命令最开始记录 panel 等场景数据，后续弹窗不依赖视图焦点
-    data = SceneSequenceData.instance_from_scene()
-    # 输出分辨率决策：view 用视图尺寸、render 用 Render Settings、否则查预设表
-    if resolution == "view":
-        data.output_size = None
-    elif resolution == "render":
-        if data.render_size is None:
-            raise RuntimeError("Render Settings contains an invalid image size.")
-        data.output_size = data.render_size
-    elif resolution in RESOLUTION_PRESETS:
-        data.output_size = RESOLUTION_PRESETS[resolution]
+    audio_path: Path | None = None
+    if active_settings.sound:
+        if data.audio_path is None:
+            cmds.warning(tr("No audio loaded on the time slider; exporting without sound."))
+        elif not data.audio_path.is_file():
+            cmds.warning(
+                tr("Audio file not found ({path}); exporting without sound.", path=data.audio_path)
+            )
+        else:
+            audio_path = data.audio_path
+
+    if output_path is None:
+        target_path = select_output_path(active_settings.container)
+        if target_path is None:
+            return None
     else:
-        raise ValueError(f"Unsupported resolution: {resolution}. Expected one of: {', '.join(RESOLUTION_CHOICES)}.")
-    if sound and data.audio_path is None:
-        cmds.warning("No audio loaded on the time slider; exporting without sound.")
-    # 渲染选项填入数据（frame_padding 使用 dataclass 默认值 4）
-    data.percent = scale
-    data.frame_format = frame_format
+        target_path = Path(output_path)
+        suffix = f".{active_settings.container}"
+        if target_path.suffix.lower() != suffix:
+            target_path = target_path.with_suffix(suffix)
 
-    output_path = select_output_path(container)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    progress_bar = _get_main_progress_bar()
+    started_at = perf_counter()
+    encoder: FFmpegPipeEncoder | None = None
+    cancelled = False
 
-    sequence_dir, sequence_pattern, fps, frame_count = scene_sequence.render_sequence(data)
+    if progress_bar:
+        cmds.progressBar(
+            progress_bar,
+            edit=True,
+            beginProgress=True,
+            isInterruptable=True,
+            status=tr("Playblasting ({width}x{height})...", width=width, height=height),
+            maxValue=len(frames),
+        )
 
     try:
-        result = video.sequence_to_video(
-            sequence_pattern,
-            fps,
-            output_path,
-            container=container,
-            codec=codec,
-            quality=quality,
-            audio_path=data.audio_path if sound else None,
-            audio_start=data.audio_start or 0.0,
-            start_time=SceneSequenceData.to_seconds(data.start_time),
-            frame_count=frame_count,
-        )
-    except Exception:
-        if clean_cache:
-            shutil.rmtree(sequence_dir, ignore_errors=True)
-        raise
+        with ViewportCapturer(data, width, height) as capturer:
+            for frame in frames:
+                if progress_bar and cmds.progressBar(
+                    progress_bar, query=True, isCancelled=True
+                ):
+                    cancelled = True
+                    break
 
-    if clean_cache:
-        try:
-            shutil.rmtree(sequence_dir)
-        except FileNotFoundError:
-            pass
-        except OSError as err:
-            raise RuntimeError(f"Video created, but temporary directory cleanup failed: {sequence_dir}") from err
-    else:
-        print(f"Temporary image sequence kept at: {sequence_dir}")
-    if auto_play:
+                frame_bytes, row_pitch = capturer.capture_frame(frame)
+                if encoder is None:
+                    encoder = FFmpegPipeEncoder(
+                        width=width,
+                        height=height,
+                        row_pitch=row_pitch,
+                        fps=data.fps,
+                        output_path=target_path,
+                        container=active_settings.container,
+                        codec=active_settings.codec,
+                        quality=active_settings.quality,
+                        vflip=capturer.vflip,
+                        audio_path=audio_path,
+                        audio_start=data.audio_start or 0.0,
+                        audio_end=data.audio_end,
+                        start_time=SceneCaptureData.to_seconds(data.start_time),
+                        frame_count=len(frames),
+                        hardware=hardware,
+                    )
+                encoder.write_frame(frame_bytes)
+                if progress_bar:
+                    cmds.progressBar(progress_bar, edit=True, step=1)
+    except Exception:
+        if encoder is not None:
+            encoder.abort()
+        raise
+    finally:
+        if progress_bar:
+            cmds.progressBar(progress_bar, edit=True, endProgress=True)
+
+    if cancelled:
+        if encoder is not None:
+            encoder.abort()
+        cmds.warning(tr("Playblast cancelled."))
+        return None
+
+    if encoder is None:
+        raise RuntimeError("No frames were captured during playblast.")
+
+    result = encoder.close()
+    elapsed = perf_counter() - started_at
+
+    if active_settings.auto_play:
         cmds.launch(movie=result.as_posix())
-    maya.utils.executeDeferred(_notify_output_path, result.as_posix())
+    maya.utils.executeDeferred(_notify_output, result.as_posix(), encoder.encoder, elapsed)
     return result
 
 

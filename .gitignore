@@ -9,7 +9,5 @@ wheels/
 # Virtual environments
 .venv
 
-# ffmpeg install dir (src/install_ffmpeg.py)
-ffmpeg/
 # ruff
 .ruff_cache
