@@ -24,21 +24,39 @@ def icon_path(filename: str) -> str:
     return (RES_DIR / filename).as_posix()
 
 
-def scale_px(base_dp: int) -> int:
-    """将逻辑像素换算为当前 Qt / Maya DPI 下的控件尺寸。
+def _maya_dpi_scale() -> float:
+    """获取 Maya 对自定义 Qt 控件实际需要乘上的 DPI 缩放系数。
 
-    - Qt 6（Maya 2025–2027）：全局自动 High-DPI 缩放，直接使用逻辑像素；
-    - Qt 5（Maya 2022–2024）：按 Maya 的 mayaDpiSetting 缩放系数换算。
+    在 Windows / Linux 上，即使是 Qt 6（Maya 2025–2027），Maya 依然禁用 Qt 自动
+    High-DPI 坐标缩放（devicePixelRatio 为 1.0），而是继续通过 MQtUtil.dpiScale /
+    mayaDpiSetting 缩放原生与自定义 Qt 控件；在 macOS Retina 下返回 1.0，交由系统
+    逻辑点自动缩放。
     """
-    if IS_QT6:
-        return base_dp
+    try:
+        import maya.OpenMayaUI as omui
+
+        factor = float(omui.MQtUtil.dpiScale(1.0))  # ty:ignore[unresolved-attribute]
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
+        factor = 0.0
+    if factor > 0:
+        return factor
+
     try:
         from maya import cmds
 
-        factor = float(cmds.mayaDpiSetting(query=True, realScaleValue=True))
-    except Exception:  # noqa: BLE001
-        factor = 1.0
-    return max(16, round(base_dp * factor))
+        if hasattr(cmds, "mayaDpiSetting"):
+            factor = float(cmds.mayaDpiSetting(query=True, realScaleValue=True))
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
+        factor = 0.0
+    if factor > 0:
+        return factor
+
+    return 1.0
+
+
+def scale_px(base_dp: int) -> int:
+    """将逻辑像素换算为当前 Maya DPI 下的 Qt 控件像素尺寸。"""
+    return max(16, round(base_dp * _maya_dpi_scale()))
 
 
 def event_pos(event) -> QtCore.QPoint:
