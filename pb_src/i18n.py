@@ -50,9 +50,6 @@ _ZH_CN: dict[str, str] = {
     "{container} Video (*.{ext})": "{container} 视频 (*.{ext})",
     "Select Video Save Location": "选择视频保存位置",
     "Playblasting ({width}x{height})...": "正在拍屏 ({width}x{height})...",
-    "No audio loaded on the time slider; exporting without sound.": (
-        "时间滑块未加载音频，将输出无声视频。"
-    ),
     "Audio file not found ({path}); exporting without sound.": (
         "找不到音频文件（{path}），将输出无声视频。"
     ),

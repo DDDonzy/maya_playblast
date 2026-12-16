@@ -37,6 +37,14 @@ _BUNDLED_FFMPEG = (
 )
 
 
+def _remove_file_if_exists(path: Path) -> None:
+    """兼容 Python 3.7（Maya 2022）的安全删文件辅助函数。"""
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
 def get_ffmpeg_exe() -> Path:
     """按优先级解析 FFmpeg 路径：环境变量覆盖 → 包内自带 ffmpeg → 系统 PATH。"""
     for env_key in ("PLAYBLAST_FFMPEG_EXE", "IMAGEIO_FFMPEG_EXE"):
@@ -469,7 +477,7 @@ class FFmpegPipeEncoder:
         self._stderr_thread.join()
 
         if self._write_error is not None or return_code != 0:
-            self.output_path.unlink(missing_ok=True)
+            _remove_file_if_exists(self.output_path)
             detail = self._stderr_text() or str(self._write_error or f"exit code {return_code}")
             raise RuntimeError(f"FFmpeg conversion failed: {detail}")
         return self.output_path
@@ -501,4 +509,4 @@ class FFmpegPipeEncoder:
 
         self._writer_thread.join(timeout=2)
         self._stderr_thread.join(timeout=2)
-        self.output_path.unlink(missing_ok=True)
+        _remove_file_if_exists(self.output_path)

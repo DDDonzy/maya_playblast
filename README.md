@@ -5,13 +5,13 @@ English | [中文](README_CN.md)
 Maya animation playblast tool  
 Direct Viewport 2.0 offscreen memory streaming into GPU-accelerated FFmpeg encoding (H.264 / H.265 / AV1 with automatic CPU fallback), zero temporary image sequences on disk, resolution/scale control, and scene audio mixing.
 
-Supported versions: Maya 2022 / 2023 / 2024 / 2025 / 2026
+Supported versions: Maya 2022 / 2023 / 2024 / 2025 / 2026 / 2027 (PySide2 & PySide6)
 
 ## Installation
 
 ### Drag-and-drop install (recommended)
 
-1. Open Maya (2022–2026)
+1. Open Maya (2022–2027)
 2. Drag the `install.py` file from the project into the Maya viewport
 3. Wait for the confirmation dialog (offline ready — FFmpeg 7.1 is bundled, no internet required)
 4. The plugin is copied to Maya's user directory (`Documents/maya/playblastTools/`), the button appears immediately without restarting Maya, and you can safely delete the downloaded folder
@@ -35,7 +35,7 @@ If drag-and-drop does not work, add the `modules` directory to Maya's `MAYA_MODU
 | Option | Description |
 |---|---|
 | Auto Play | Play the video automatically after export |
-| Sound | Mix in the audio loaded on the time slider (warns and exports silent video if no audio) |
+| Sound | Mix in the audio loaded on the time slider (silently exports without sound if no audio is loaded) |
 | Container | Container format: MP4 / MKV |
 | Video Codec | Video codec: AV1 / H.265 / H.264 (auto GPU NVENC/AMF/QSV with CPU fallback) |
 | Resolution | Resolution: presets / view size / render settings |

@@ -29,6 +29,7 @@ from pb_src.ui.qt_compat import (
     event_pos,
     icon_path,
     isValid,
+    scale_px,
 )
 
 BUTTON_NAME = "playblastButton"
@@ -439,29 +440,31 @@ class _ButtonEventFilter(QtCore.QObject):
 
     def eventFilter(self, watched, event) -> bool:
         event_type = event.type()
-        if event_type == QtCore.QEvent.Enter:
+        event_enum = QtCore.QEvent.Type
+        mouse_button = QtCore.Qt.MouseButton
+        if event_type == event_enum.Enter:
             self._button.setIcon(self._hover_icon)
-        elif event_type == QtCore.QEvent.Leave:
+        elif event_type == event_enum.Leave:
             self._button.setIcon(self._normal_icon)
-        elif event_type == QtCore.QEvent.MouseButtonPress:
-            if event.button() == QtCore.Qt.RightButton:
+        elif event_type == event_enum.MouseButtonPress:
+            if event.button() == mouse_button.RightButton:
                 event.accept()
                 return True
-            if event.button() == QtCore.Qt.LeftButton:
+            if event.button() == mouse_button.LeftButton:
                 self._left_pressed = True
-        elif event_type == QtCore.QEvent.MouseButtonRelease:
-            if event.button() == QtCore.Qt.RightButton:
+        elif event_type == event_enum.MouseButtonRelease:
+            if event.button() == mouse_button.RightButton:
                 self._menu.popup(event_global_pos(event))
                 event.accept()
                 return True
-            if event.button() == QtCore.Qt.LeftButton:
+            if event.button() == mouse_button.LeftButton:
                 was_pressed = self._left_pressed
                 self._left_pressed = False
                 if was_pressed and self._button.rect().contains(event_pos(event)):
                     _run_playblast()
                 event.accept()
                 return True
-        elif event_type == QtCore.QEvent.ContextMenu:
+        elif event_type == event_enum.ContextMenu:
             if not self._menu.isVisible():
                 self._menu.popup(event_global_pos(event))
             event.accept()
@@ -472,15 +475,16 @@ class _ButtonEventFilter(QtCore.QObject):
 def _build_button(parent: QtWidgets.QWidget | None = None) -> QtWidgets.QToolButton:
     button = QtWidgets.QToolButton(parent)
     button.setObjectName(BUTTON_NAME)
-    button.setFixedSize(40, 40)
-    button.setFocusPolicy(QtCore.Qt.NoFocus)
+    button_size = scale_px(27)
+    button.setFixedSize(button_size, button_size)
+    button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
 
     normal_icon = QtGui.QIcon(icon_path(ICON_FILE))
     hover_icon = QtGui.QIcon(icon_path(ICON_HOVER_FILE))
     button.setIcon(normal_icon)
-    button.setIconSize(QtCore.QSize(40, 40))
+    button.setIconSize(QtCore.QSize(button_size, button_size))
     button.setToolTip(tr("Playblast\nRight-click for output options"))
-    button.setContextMenuPolicy(QtCore.Qt.NoContextMenu)
+    button.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.NoContextMenu)
     button.setStyleSheet(
         f"QToolButton#{BUTTON_NAME} {{ background: transparent; border: none; }}"
         f"QToolButton#{BUTTON_NAME}:hover {{ background: transparent; }}"

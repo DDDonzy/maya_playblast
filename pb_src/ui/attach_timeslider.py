@@ -1,81 +1,170 @@
-"""将自定义 Qt 控件幂等挂载到 Maya timeSlider 旁。"""
+"""将自定义 Qt 控件无侵入挂载到 Maya 原生 Time Slider 布局中。
+
+优先使用 Maya 自 1996 年沿用至今的原生 $gTimeSliderForm (formLayout) 与
+MQtUtil.addWidgetToMayaLayout 直接嵌入按钮，不劫持/重挂任何原生 Maya 控件，
+兼容 Maya 2022–2027（PySide2 / PySide6 / Shiboken6）。
+"""
 
 from __future__ import annotations
 
 import maya.OpenMayaUI as omui
-from maya import cmds
+from maya import cmds, mel
 
-from pb_src.ui.qt_compat import QtWidgets, wrapInstance
+from pb_src.ui.qt_compat import QtWidgets, getCppPointer, wrapInstance
 
-TARGET_LAYOUT_NAME = "MainTimeSliderLayout"
-HOST_OBJECT_NAME = "playblastTimeSliderHost"
-MAX_PARENT_STEPS = 20
-
-
-def _get_maya_control(name: str) -> QtWidgets.QWidget | None:
-    """按 Maya 控件名取回其 Qt 控件；找不到返回 None。"""
-    maya_control = omui.MQtUtil.findControl(name)  # ty:ignore[unresolved-attribute]
-    if not maya_control:
-        return None
-    return wrapInstance(int(maya_control), QtWidgets.QWidget)
+HOST_LAYOUT_NAME = "playblastButtonLayout"
+DEFAULT_FORM_NAME = "MainTimeSliderLayout"
+_LEGACY_WRAPPER_PREFIXES = ("playblastTimeSliderHost", "MyCustomHamburgerBox")
+_RIGHT_MARGIN = 14
+_SIBLING_SPACING = 8
+_NATIVE_RIGHT_MARGIN = 7
 
 
-def _find_layout_from(widget: QtWidgets.QWidget) -> QtWidgets.QWidget:
-    """从给定控件向上查找 objectName == TARGET_LAYOUT_NAME 的父级。"""
-    current = widget
-    for _ in range(MAX_PARENT_STEPS + 1):
-        if current is None:
-            break
-        if current.objectName() == TARGET_LAYOUT_NAME:
-            return current
-        current = current.parent()
-    raise RuntimeError(
-        f"Could not find '{TARGET_LAYOUT_NAME}' within {MAX_PARENT_STEPS} parents "
-        f"from '{widget.objectName() or widget}'."
+def _form_exists(name: str) -> bool:
+    return bool(cmds.formLayout(name, exists=True))
+
+
+def _form_children(form: str) -> list[str]:
+    children = cmds.formLayout(form, query=True, childArray=True)
+    return list(children) if isinstance(children, (list, tuple)) else []
+
+
+def _find_time_slider_form() -> str | None:
+    """定位 Maya 原生时间滑块 formLayout 名称。"""
+    try:
+        form = str(mel.eval("$pbTimeSliderFormTmp = $gTimeSliderForm;"))
+        if form and _form_exists(form):
+            return form
+    except RuntimeError:
+        pass
+
+    if _form_exists(DEFAULT_FORM_NAME):
+        return DEFAULT_FORM_NAME
+
+    # 兜底：从 timeControl 向上回溯最近的 formLayout
+    for control in cmds.lsUI(type="timeControl") or []:
+        parts = str(control).split("|")
+        for depth in range(len(parts) - 1, 0, -1):
+            candidate = "|".join(parts[:depth])
+            if _form_exists(candidate):
+                return candidate
+    return None
+
+
+def _unwrap_legacy_hosts(form: str) -> None:
+    """清理旧版插件残留的外层 Qt 包装壳，把 MainTimeSliderLayout 还原回原生父级。"""
+    ptr = omui.MQtUtil.findControl(form)  # ty:ignore[unresolved-attribute]
+    if not ptr:
+        return
+    form_widget = wrapInstance(int(ptr), QtWidgets.QWidget)
+    if not isinstance(form_widget, QtWidgets.QWidget):
+        return
+
+    wrappers: list[QtWidgets.QWidget] = []
+    current = form_widget.parentWidget()
+    while current is not None and current.objectName().startswith(_LEGACY_WRAPPER_PREFIXES):
+        wrappers.append(current)
+        current = current.parentWidget()
+
+    if wrappers and current is not None and current.layout() is not None:
+        current.layout().addWidget(form_widget)
+        for wrapper in wrappers:
+            wrapper.setParent(None)
+            wrapper.deleteLater()
+
+
+def _is_widget_in_host(widget: QtWidgets.QWidget) -> bool:
+    parent = widget.parentWidget()
+    while parent is not None:
+        if parent.objectName() == HOST_LAYOUT_NAME:
+            return True
+        parent = parent.parentWidget()
+    return False
+
+
+def detach() -> None:
+    """从时间滑块干净卸载按钮宿主，并恢复 Maya 原生右侧按钮边距。"""
+    form = _find_time_slider_form()
+    if form is None:
+        return
+
+    children = _form_children(form)
+    host_full = next((c for c in children if c.split("|")[-1] == HOST_LAYOUT_NAME), None)
+    if host_full is not None:
+        siblings = [c for c in children if c != host_full]
+        if siblings:
+            cmds.formLayout(
+                form,
+                edit=True,
+                attachForm=[(siblings[-1], "right", _NATIVE_RIGHT_MARGIN)],
+            )
+        cmds.deleteUI(host_full)
+
+
+def _attach_qt_fallback(widget: QtWidgets.QWidget) -> bool:
+    """极少数未来版本找不到 formLayout 时的无侵入 Qt 兜底。"""
+    for control in cmds.lsUI(type="timeControl") or []:
+        ptr = omui.MQtUtil.findControl(control)  # ty:ignore[unresolved-attribute]
+        if not ptr:
+            continue
+        current = wrapInstance(int(ptr), QtWidgets.QWidget)
+        for _ in range(10):
+            if not isinstance(current, QtWidgets.QWidget):
+                break
+            layout = current.layout()
+            if isinstance(layout, QtWidgets.QHBoxLayout):
+                if layout.indexOf(widget) == -1:
+                    layout.addWidget(widget)
+                return True
+            current = current.parentWidget()
+    return False
+
+
+def attach(widget: QtWidgets.QWidget) -> str | None:
+    """把自定义 Qt 控件无侵入嵌入 Maya 主时间滑块右侧（幂等、支持热重装）。"""
+    form = _find_time_slider_form()
+    if form is None:
+        return HOST_LAYOUT_NAME if _attach_qt_fallback(widget) else None
+
+    _unwrap_legacy_hosts(form)
+
+    # 幂等：当前按钮已经挂在原生宿主内则直接返回。
+    if cmds.layout(HOST_LAYOUT_NAME, exists=True) and _is_widget_in_host(widget):
+        return HOST_LAYOUT_NAME
+
+    # 清理可能残留的旧宿主与旧按钮（例如热重装）
+    detach()
+
+    siblings = _form_children(form)
+    cmds.setParent(form)
+    host_layout = cmds.rowLayout(
+        HOST_LAYOUT_NAME,
+        numberOfColumns=1,
+        columnAlign=(1, "center"),
     )
 
+    layout_ptr = omui.MQtUtil.findLayout(host_layout)  # ty:ignore[unresolved-attribute]
+    widget_ptr = int(getCppPointer(widget)[0])
+    omui.MQtUtil.addWidgetToMayaLayout(widget_ptr, int(layout_ptr))  # ty:ignore[unresolved-attribute]
 
-def attach(widget: QtWidgets.QWidget) -> QtWidgets.QWidget | None:
-    """把传入控件挂载到 Maya 主 timeSlider 的 MainTimeSliderLayout 右侧（幂等）。"""
-    time_controls = cmds.lsUI(type="timeControl") or []
-    for control_name in time_controls:
-        time_control_widget = _get_maya_control(control_name)
-        if time_control_widget is None:
-            continue
-
-        slider_container = _find_layout_from(time_control_widget)
-        parent = slider_container.parent()
-
-        # 已挂载过则复用现有宿主，热重装时替换旧按钮，避免重复包裹或按钮重叠。
-        if parent is not None and parent.objectName() == HOST_OBJECT_NAME:
-            host_layout = parent.layout()
-            if host_layout is not None and host_layout.indexOf(widget) == -1:
-                if widget.objectName():
-                    for index in reversed(range(host_layout.count())):
-                        item = host_layout.itemAt(index)
-                        existing = item.widget() if item is not None else None
-                        if (
-                            existing is not None
-                            and existing is not widget
-                            and existing.objectName() == widget.objectName()
-                        ):
-                            host_layout.removeWidget(existing)
-                            existing.setParent(None)
-                            existing.deleteLater()
-                host_layout.addWidget(widget)
-            return parent
-
-        host = QtWidgets.QWidget(parent)
-        host.setObjectName(HOST_OBJECT_NAME)
-
-        layout = QtWidgets.QHBoxLayout(host)
-        layout.setContentsMargins(0, 0, 20, 0)
-        layout.addWidget(slider_container)
-        layout.addWidget(widget)
-
-        if parent is not None and parent.layout() is not None:
-            parent.layout().addWidget(host)
-
-        return host
-
-    return None
+    attach_form = [
+        (host_layout, "top", 0),
+        (host_layout, "bottom", 0),
+        (host_layout, "right", _RIGHT_MARGIN),
+    ]
+    if siblings:
+        cmds.formLayout(
+            form,
+            edit=True,
+            attachForm=attach_form,
+            attachNone=[(host_layout, "left")],
+            attachControl=[(siblings[-1], "right", _SIBLING_SPACING, host_layout)],
+        )
+    else:
+        cmds.formLayout(
+            form,
+            edit=True,
+            attachForm=attach_form,
+            attachNone=[(host_layout, "left")],
+        )
+    return host_layout

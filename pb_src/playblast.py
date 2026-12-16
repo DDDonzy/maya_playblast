@@ -79,15 +79,13 @@ def playblast(
     frames = data.frame_numbers()
 
     audio_path: Path | None = None
-    if active_settings.sound:
-        if data.audio_path is None:
-            cmds.warning(tr("No audio loaded on the time slider; exporting without sound."))
-        elif not data.audio_path.is_file():
+    if active_settings.sound and data.audio_path is not None:
+        if data.audio_path.is_file():
+            audio_path = data.audio_path
+        else:
             cmds.warning(
                 tr("Audio file not found ({path}); exporting without sound.", path=data.audio_path)
             )
-        else:
-            audio_path = data.audio_path
 
     if output_path is None:
         target_path = select_output_path(active_settings.container)
