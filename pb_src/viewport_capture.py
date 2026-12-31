@@ -13,7 +13,7 @@ from types import TracebackType
 from typing import TYPE_CHECKING
 
 from maya import cmds, mel
-from maya.api import OpenMaya, OpenMayaAnim, OpenMayaRender, OpenMayaUI
+from maya.api import OpenMaya, OpenMayaRender, OpenMayaUI
 
 if TYPE_CHECKING:
     from typing import Self
@@ -200,6 +200,18 @@ def _initialize_playblast_options() -> None:
             cmds.optionVar(intValue=(option, 1))
 
 
+def _set_current_time(frame: float) -> None:
+    """通过 maya.cmds 切换当前帧，释放 Python GIL 避免并行求值死锁且不污染撤销栈。"""
+    undo_enabled = bool(cmds.undoInfo(query=True, state=True))
+    if undo_enabled:
+        cmds.undoInfo(stateWithoutFlush=False)
+    try:
+        cmds.currentTime(frame, edit=True)  # ty:ignore[unknown-argument]
+    finally:
+        if undo_enabled:
+            cmds.undoInfo(stateWithoutFlush=True)
+
+
 class ViewportCapturer:
     """Viewport 2.0 离屏帧抓取上下文。
 
@@ -216,7 +228,7 @@ class ViewportCapturer:
 
         self._target_manager = None
         self._target = None
-        self._original_time: OpenMaya.MTime | None = None
+        self._original_time: float | None = None
         self._original_hud: bool | None = None
         self._view_vars_saved = False
 
@@ -226,7 +238,9 @@ class ViewportCapturer:
             raise RuntimeError("Viewport 2.0 renderer is not available.")
 
         self._target_manager = target_manager
-        self._original_time = OpenMayaAnim.MAnimControl.currentTime()
+        self._original_time = float(
+            cmds.currentTime(query=True)  # ty:ignore[unknown-argument]
+        )
         self._original_hud = bool(cmds.modelEditor(self.editor, query=True, hud=True))
 
         try:
@@ -270,9 +284,7 @@ class ViewportCapturer:
         if self._target is None:
             raise RuntimeError("ViewportCapturer is not active.")
 
-        OpenMayaAnim.MAnimControl.setCurrentTime(
-            OpenMaya.MTime(frame, OpenMaya.MTime.uiUnit())
-        )
+        _set_current_time(frame)
         rendered = OpenMayaRender.MRenderer.render(f"viewport:{self.editor}", [self._target])
         if not rendered:
             raise RuntimeError(f"Viewport 2.0 render failed at frame {frame}.")
@@ -302,5 +314,5 @@ class ViewportCapturer:
             mel.eval("restoreEditorViewVars();")
             self._view_vars_saved = False
         if self._original_time is not None:
-            OpenMayaAnim.MAnimControl.setCurrentTime(self._original_time)
+            _set_current_time(self._original_time)
             self._original_time = None
