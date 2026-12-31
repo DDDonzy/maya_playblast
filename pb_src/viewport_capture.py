@@ -228,7 +228,6 @@ class ViewportCapturer:
         self._target_manager = target_manager
         self._original_time = OpenMayaAnim.MAnimControl.currentTime()
         self._original_hud = bool(cmds.modelEditor(self.editor, query=True, hud=True))
-        self.vflip = bool(OpenMayaRender.MRenderer.drawAPIIsOpenGL())
 
         try:
             cmds.setFocus(self.editor)
